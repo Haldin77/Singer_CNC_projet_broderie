@@ -17,6 +17,7 @@ pilote le mode couture.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import re
@@ -768,6 +769,33 @@ def _pause_courante(lignes_faites: int) -> dict | None:
     return None
 
 
+def _lire_broderie(chemin):
+    """Lit un fichier de broderie, avec les bonnes couleurs.
+
+    Les PES recents (PE-Design 10/11) ecrivent leurs textes en Unicode, chacun
+    precede de FF FE FF. pyembroidery les lit comme du texte simple : il se
+    decale et prend des octets quelconques pour des couleurs. Les points, eux,
+    sont justes. Dans ce cas on ignore l'en-tete et on prend les numeros de
+    fil du bloc PEC, ceux qu'affiche une brodeuse Brother.
+    """
+    import pyembroidery
+    from pyembroidery.PecReader import read_pec
+
+    motif = pyembroidery.read(str(chemin))
+    octets = Path(chemin).read_bytes()
+    if motif is None or octets[:4] != b"#PES":
+        return motif
+    pec = int.from_bytes(octets[8:12], "little")
+    if b"\xff\xfe\xff" not in octets[12:min(pec, 2000)]:
+        return motif
+    relu = pyembroidery.EmbPattern()
+    flux = io.BytesIO(octets)
+    flux.seek(pec)
+    read_pec(flux, relu)
+    relu.interpolate_duplicate_color_as_stop()
+    return relu if relu.stitches else motif
+
+
 def _blocs_couleur(motif) -> tuple[list, bool]:
     """Decoupe le motif en blocs de couleur. Rend (blocs, couleurs_connues).
 
@@ -901,7 +929,7 @@ def _convertir_broderie(fichier) -> object:
     source = DOSSIER_SORTIE / ("source" + Path(fichier.filename).suffix.lower())
     fichier.save(source)
 
-    motif = pyembroidery.read(str(source))
+    motif = _lire_broderie(source)
     if motif is None or not motif.stitches:
         return jsonify({"ok": False,
                         "erreur": "Fichier de broderie illisible ou vide."}), 422

@@ -773,6 +773,53 @@ def essai_bati() -> bool:
     return bon
 
 
+def essai_couleurs_pes_unicode() -> bool:
+    """PES recent, textes en Unicode : pyembroidery y lit de fausses couleurs."""
+    print("\nCouleurs d'un PES recent (textes Unicode)")
+    import tempfile
+    from serveur import _blocs_couleur, _lire_broderie
+
+    attendu = ["#f0f0f0", "#fcbbc5", "#915fac"]            # palette PEC
+    m = pe.EmbPattern()
+    for i, c in enumerate(attendu):
+        m.add_thread(c)
+        for k in range(12):
+            m.add_stitch_absolute(pe.STITCH, k * 20, i * 100)
+        if i < 2:
+            m.add_command(pe.COLOR_CHANGE)
+    m.end()
+
+    def texte(t):
+        return b"\xff\xfe\xff" + bytes([len(t)]) + t.encode("utf-16-le")
+
+    with tempfile.TemporaryDirectory() as d:
+        simple, recent = Path(d) / "a.pes", Path(d) / "b.pes"
+        pe.write(m, str(simple))
+        o = simple.read_bytes()
+        pec = o[int.from_bytes(o[8:12], "little"):]
+        # En-tete reel : 90 octets fixes (aucun remplissage), puis les fils.
+        tete = (b"\x01\x00" + b"01" + bytes(5 + 38 + 1 + 26 + 6)
+                + (3).to_bytes(2, "little"))
+        for c in attendu:
+            tete += (texte("001") + bytes.fromhex(c[1:]) + b"\x00\x0a\x00\x00\x00"
+                     + texte("29") + texte("EMBROIDERY") + texte(""))
+        recent.write_bytes(b"#PES0080" + (12 + len(tete)).to_bytes(4, "little")
+                           + tete + pec)
+        brut = [t.hex_color() for t in pe.read(str(recent)).threadlist]
+        lus = {}
+        for f in (simple, recent):
+            motif = _lire_broderie(f)
+            blocs, connues = _blocs_couleur(motif)
+            lus[f.name] = ([b["couleur"] for b in blocs], connues, motif.stitches)
+    bon = verifier("le piege est bien reproduit", brut != attendu, str(brut))
+    bon &= verifier("PES recent : bonnes couleurs",
+                    lus["b.pes"][:2] == (attendu, True), str(lus["b.pes"][0]))
+    bon &= verifier("PES classique : inchange", lus["a.pes"][0] == attendu,
+                    str(lus["a.pes"][0]))
+    bon &= verifier("memes points", lus["a.pes"][2] == lus["b.pes"][2])
+    return bon
+
+
 def main() -> int:
     tout_bon = True
     tout_bon &= essai_changement_de_couleur()
@@ -781,6 +828,7 @@ def main() -> int:
     tout_bon &= essai_premier_trou_apres_saut()
     tout_bon &= essai_cadence()
     tout_bon &= essai_bati()
+    tout_bon &= essai_couleurs_pes_unicode()
     tout_bon &= essai_calibration()
     tout_bon &= essai_estimation()
     tout_bon &= essai_bandeau_pendant_la_broderie()
